@@ -1,0 +1,434 @@
+---
+title: "What Affects MPG?"
+author: "Jonathan Vega"
+output:
+  html_document:
+    toc: true
+    number_sections: true
+---
+
+# Libraries
+
+```{r}
+library(dplyr)  #data manip(cleaning)
+library(ggplot2)  #charts 
+library(knitr)  #tables
+```
+
+
+# Purpose
+
+My Deliverable 2 proposal asked how car characteristics like weight and engine size affect MPG. That goal has stayed the same. I dropped the earlier idea of comparing brands, because most manufacturers only have 1 to 3 cars in the data.
+
+# Data
+
+The data is `Cars93` from the MASS package, saved as `Cars93.csv` in the Data folder. It has 93 rows (one per car model, 1993 model year) and 27 columns. I narrowed it to the 13 columns that relate to weight and MPG.
+
+```{r setup-data}
+# plot settings used for the whole report so the charts stay consistent
+theme_set(theme_minimal(base_size = 13))
+main_col <- "lightblue"   # single-color charts 
+line_col <- "red"   # trend lines
+type_cols <- c(Compact = "green", Large = "orange", Midsize = "violet",
+               Small = "hotpink", Sporty = "limegreen", Van = "tan")  
+
+focus_vars <- c("Manufacturer", "Model", "Type", "Min.Price", "Price", "Max.Price",
+                "MPG.city", "MPG.highway", "EngineSize", "Length", "Width",
+                "Fuel.tank.capacity", "Weight")
+
+# read the data from the Data folder (relative path, works when knitted from the Project folder)
+Cars93 <- read.csv("../Data/Cars93.csv", stringsAsFactors = TRUE)
+
+cars <- Cars93[, focus_vars]
+
+num_vars <- c("MPG.city", "MPG.highway", "Weight", "EngineSize", "Length",
+              "Width", "Fuel.tank.capacity", "Price", "Min.Price", "Max.Price")
+```
+
+## Data dictionary
+
+```{r dictionary}
+dictionary <- data.frame(
+  Variable = focus_vars,
+  Represents = c("Company that makes the car",
+                 "Name of the car model (every value is different)",
+                 "Size class of the car (Compact, Large, Midsize, Small, Sporty, Van)",
+                 "Lowest price for the model (price for a basic version)",
+                 "Middle price for the model (average of Min.Price and Max.Price)",
+                 "Highest price for the model (price for a fully loaded version)",
+                 "Miles per gallon in city driving",
+                 "Miles per gallon in highway driving",
+                 "Engine size (displacement)",
+                 "Length of the car",
+                 "Width of the car",
+                 "Fuel tank size",
+                 "Weight of the car (curb weight)"),
+  Kind = c("Categorical", "Categorical", "Categorical",
+           "Numerical (continuous)", "Numerical (continuous)", "Numerical (continuous)",
+           "Numerical (discrete)", "Numerical (discrete)", "Numerical (continuous)",
+           "Numerical (discrete)", "Numerical (discrete)", "Numerical (continuous)",
+           "Numerical (discrete)"),
+  R_type = sapply(cars, function(x) class(x)[1]),
+  Units = c("none (31 companies after cleaning)", "none (93 models)", "none (6 levels)",
+            "$1,000s", "$1,000s", "$1,000s",
+            "miles per gallon", "miles per gallon", "liters",
+            "inches", "inches", "gallons", "pounds"),
+  row.names = NULL
+)
+kable(dictionary)
+```
+
+There are 3 categorical variables and 10 numerical variables. `R_type` in the table comes straight from R using `class()`, so it shows how R actually stored each column. The three categorical variables are stored as factors. MPG, length, width, and weight are whole numbers, so R stores them as integers. The rest are stored as numeric (decimals). Min.Price, Price, and Max.Price are really the same idea at three levels, so I mostly use Price.
+
+## Missing values
+
+```{r na}
+# whole Cars93 data set
+na_full <- colSums(is.na(Cars93))
+na_full[na_full > 0]
+
+# my 13 variables
+colSums(is.na(cars))
+sum(is.na(cars))
+```
+
+The full Cars93 data has 13 missing values, but they are in two columns I did not use: `Luggage.room` (11 missing) and `Rear.seat.room` (2 missing). My 13 variables have **0 missing values**, so I did not remove or replace anything and I kept all 93 rows. Because I never selected the two columns with NAs, there was nothing to fix. I also did not see any values that were not real, like a negative price or a 0 for MPG, in the min and max values .
+
+## Tidy data and cleaning
+
+**Is the data tidy?** Yes, so I did not need `pivot_longer()`. I also checked for the usual signs of untidy data: there are no column names that are really values (like a column for each year) and nothing is stored in two places. MPG.city and MPG.highway are two different measurements of the same car, not two values of one variable, so they correctly stay as two columns. I could pivot them into one column if I ever wanted to plot both on one chart, but the data doesn't need it.
+
+```{r}
+head(cars)
+dim(cars)
+dim(Cars93)
+```
+
+My data frame has 93 rows and 13 columns. The full Cars93 data has 93 rows and 27 columns.
+
+**Other cleaning steps:**
+
+- **Selecting columns.** I kept 13 of the 27 columns (using `Cars93[, focus_vars]`) and dropped the rest. No rows were filtered out.
+- **Checking for problems.** I checked for duplicate rows and for prices that don't make sense.
+
+```{r checks}
+sum(duplicated(cars))                                         # duplicate rows
+sum(cars$Price < cars$Min.Price | cars$Price > cars$Max.Price) # Price outside its min/max range
+```
+
+
+- **Fixing a typo.** One manufacturer was spelled "Chrylser" instead of "Chrysler" (it is the Chrysler Concorde). That made R count it as a separate manufacturer. I fixed it with `mutate()`. `Manufacturer` is a factor, so I changed it to text, fixed the spelling, and changed it back to a factor.
+
+```{r typo}
+grep("Chry|Chrl", levels(cars$Manufacturer), value = TRUE)   
+
+cars <- cars %>%
+  mutate(Manufacturer = factor(recode(as.character(Manufacturer), "Chrylser" = "Chrysler")))
+
+sum(cars$Manufacturer == "Chrysler")   # Chrysler cars after the fix
+nlevels(cars$Manufacturer)             # manufacturers after the fix
+```
+
+Chrysler now has 3 cars, and there are 31 manufacturers instead of 32.
+
+
+# Exploratory Data Analysis
+
+## Summary table of the numerical variables
+
+```{r summary-table}
+stats <- t(sapply(cars[, num_vars], function(x) {
+  c(Min = min(x), Median = median(x), Mean = mean(x), Max = max(x), SD = sd(x))
+}))
+kable(round(stats, 2))
+```
+
+This table shows the min, median, mean, max, and standard deviation of each numerical variable. MPG, EngineSize, and the price variables have a mean above the median, which means a few large values pull the mean up. Weight, length, and width have a mean and median that are close, so they are more even.
+
+## Histograms of the continuous variables
+
+I made a small helper function so every histogram is built the same way (same color, same style, and a y-axis that counts car models).
+
+```{r hist-function}
+hist_plot <- function(var, bw, title, xlab) {
+  ggplot(cars, aes(x = .data[[var]])) +
+    geom_histogram(binwidth = bw, fill = main_col, color = "white") +
+    labs(title = title, x = xlab, y = "Number of car models")
+}
+```
+
+```{r hist-mpg-city}
+hist_plot("MPG.city", 3, "Distribution of City Fuel Economy, 1993 Car Models", "City MPG (miles per gallon)")
+```
+
+Most cars get somewhere between 18 and 25 city MPG. The shape is skewed right: a few cars get way more than that (the Geo Metro gets 46), and nothing goes below 15.
+
+```{r hist-mpg-highway}
+hist_plot("MPG.highway", 2, "Distribution of Highway Fuel Economy, 1993 Car Models", "Highway MPG (miles per gallon)")
+```
+
+Highway MPG has the same shape as city MPG but shifted up. Most cars are close to 30 MPG on the highway. This matches the 0.94 correlation between the two, and it's why I only use city MPG for the analysis.
+
+```{r hist-weight}
+hist_plot("Weight", 250, "Distribution of Vehicle Weight, 1993 Car Models", "Weight (pounds)")
+```
+
+Most cars fall between about 2,300 and 3,800 pounds. The mean and median are close, so the shape is fairly symmetric and not strongly skewed. This is good for my project, because weight is my main predictor and I have a good range of light and heavy cars to compare.
+
+```{r hist-engine}
+hist_plot("EngineSize", 0.5, "Distribution of Engine Size, 1993 Car Models", "Engine size (liters)")
+```
+
+Engine size is skewed right. Most cars have a smaller engine (between 1.5 and 3.5 liters) and a few have big ones, up to 5.7 liters.
+
+```{r hist-tank}
+hist_plot("Fuel.tank.capacity", 2, "Distribution of Fuel Tank Size, 1993 Car Models", "Fuel tank capacity (gallons)")
+```
+
+Fuel tank size is centered near 17 gallons, with a few small tanks and a few large ones.
+
+```{r hist-price}
+hist_plot("Price", 5, "Distribution of Price, 1993 Car Models", "Price ($1,000s)")
+```
+
+Price is skewed right. Most cars are cheap (about three-quarters cost under $25,000) and a few luxury cars cost a lot, like the Mercedes-Benz 300E. Length and width are not charted here, but the summary table shows they are centered near 183 inches and 70 inches with little spread.
+
+## Frequency tables of the categorical variables
+
+```{r type-table}
+type_freq <- cars %>%
+  count(Type, name = "Number_of_cars") %>%
+  mutate(Percent = round(100 * Number_of_cars / sum(Number_of_cars), 1))
+kable(type_freq)
+```
+
+This is the number of cars in each Type. Midsize (22) and Small (21) have the most, and Van (9) has the fewest. No one Type takes over the data, which is good for comparing groups.
+
+```{r manufacturer-table}
+kable(head(count(cars, Manufacturer, sort = TRUE, name = "Number_of_cars"), 10))
+```
+
+These are the 10 manufacturers with the most cars. Chevrolet and Ford have 8 each, but most manufacturers only have 1 to 3 cars. This is why I stopped trying to compare brands.
+
+```{r model-unique}
+length(unique(cars$Model))
+```
+
+There are 93 different model names for 93 rows, so every model name is different. Model is only a label and can't be used to compare groups.
+
+## Comparing groups
+
+```{r boxplot-type}
+ggplot(cars, aes(x = reorder(Type, MPG.city, FUN = median), y = MPG.city, fill = Type)) +
+  geom_boxplot(show.legend = FALSE) +
+  scale_fill_manual(values = type_cols) +
+  coord_flip() +
+  labs(title = "City MPG by Car Type, 1993 Car Models",
+       x = "Car type (ordered by median MPG)",
+       y = "City MPG (miles per gallon)")
+```
+
+Type is closely tied to fuel economy. Vans have the lowest median and a tight spread, so they are consistently inefficient. Small cars have the highest median, but they also have the widest spread, so not all small cars are equally efficient. The Types are labeled on the axis, so I turned off the legend. The same Type colors are used in every chart below.
+
+```{r boxplot-weight}
+ggplot(cars, aes(x = reorder(Type, Weight, FUN = median), y = Weight, fill = Type)) +
+  geom_boxplot(show.legend = FALSE) +
+  scale_fill_manual(values = type_cols) +
+  coord_flip() +
+  labs(title = "Weight by Car Type, 1993 Car Models",
+       x = "Car type (ordered by median weight)",
+       y = "Weight (pounds)")
+```
+
+The Type order here is almost the reverse of the MPG chart: Small cars are the lightest, and Large cars and Vans are the heaviest. That tells me Type and weight are carrying a lot of the same information.
+
+```{r type-means}
+type_summary <- cars %>%
+  group_by(Type) %>%
+  summarize(Cars = n(),
+            Mean_city_MPG = round(mean(MPG.city), 1),
+            Median_city_MPG = median(MPG.city),
+            Mean_weight_lb = round(mean(Weight)),
+            Mean_engine_L = round(mean(EngineSize), 2),
+            Mean_tank_gal = round(mean(Fuel.tank.capacity), 1))
+kable(type_summary)
+```
+
+This is the average MPG and size for each Type. Small cars average about 30 city MPG with an average weight of 2,313 pounds. Vans average 17 MPG and are about 3,831 pounds. The heavier the Type, the lower the MPG, and engine size follows the same order.
+
+## Scatter plots
+
+```{r scatter-weight}
+ggplot(cars, aes(x = Weight, y = MPG.city)) +
+  geom_point(aes(color = Type), alpha = 0.8, size = 2.5) +
+  geom_smooth(method = "lm", formula = y ~ x, se = TRUE, color = line_col) +
+  scale_color_manual(values = type_cols) +
+  labs(title = "Heavier Cars Get Worse City MPG",
+       x = "Weight (pounds)",
+       y = "City MPG (miles per gallon)",
+       color = "Car type")
+```
+
+Each dot is a car, colored by Type, and the red line is the straight-line trend. As weight goes up, city MPG goes down. The colors line up along the trend, with Small cars at the light, high-MPG end and Vans and Large cars at the heavy, low-MPG end. A few light cars sit well above the line, and the dots look slightly curved around the line.
+
+```{r scatter-engine}
+ggplot(cars, aes(x = EngineSize, y = MPG.city)) +
+  geom_point(aes(color = Type), alpha = 0.8, size = 2.5) +
+  geom_smooth(method = "lm", formula = y ~ x, se = TRUE, color = line_col) +
+  scale_color_manual(values = type_cols) +
+  labs(title = "Bigger Engines Get Worse City MPG",
+       x = "Engine size (liters)",
+       y = "City MPG (miles per gallon)",
+       color = "Car type")
+```
+
+Engine size shows the same kind of pattern: bigger engine, lower MPG. The dots are more spread out around the line than they were for weight, so engine size is a weaker predictor on its own.
+
+```{r scatter-weight-engine}
+ggplot(cars, aes(x = Weight, y = EngineSize)) +
+  geom_point(aes(color = Type), alpha = 0.8, size = 2.5) +
+  geom_smooth(method = "lm", formula = y ~ x, se = TRUE, color = line_col) +
+  scale_color_manual(values = type_cols) +
+  labs(title = "Weight and Engine Size Rise Together",
+       x = "Weight (pounds)",
+       y = "Engine size (liters)",
+       color = "Car type")
+```
+
+This chart is the reason it is hard to separate the two variables. Heavy cars almost always have big engines, and light cars almost always have small ones (r = 0.85). If weight and engine size move together this closely, it is hard to tell which one is really behind the lower MPG. I test this in the Results section.
+
+
+
+# Results
+
+## Method
+
+I used three tools. First, I computed correlations between city MPG and each size variable to see which relationship is strongest. Second, I fit simple and multiple linear regression models with `lm()` to see how much of the variation in MPG each variable explains, and whether engine size matters once weight is in the model. Third, I compared models using R-squared, adjusted R-squared, and residual standard error (the typical size of the prediction error, in MPG), and I looked at the residuals (the gaps between the real MPG and the model's prediction) to find outliers. I also used `group_by()` and `summarize()` to compare Types, and I used a separate trend line for each Type to see if the pattern changes between groups.
+
+## Why this method
+
+My questions are about how numerical variables are related to a numerical outcome (MPG), so correlations and linear regression are a natural fit. Correlations rank the variables quickly. Regression lets me add weight and engine size to the same model, which is the only way to answer Question 2, because it shows what engine size adds after weight is already accounted for. I used adjusted R-squared to compare models since it doesn't reward a model just for having more variables. I kept to simple methods because I have only 93 cars, and the scatter plots show roughly a straight (or slightly curved) pattern, which these methods can handle.
+
+```{r models}
+m_weight <- lm(MPG.city ~ Weight, data = cars)
+m_engine <- lm(MPG.city ~ EngineSize, data = cars)
+m_both   <- lm(MPG.city ~ Weight + EngineSize, data = cars)
+m_curve  <- lm(MPG.city ~ Weight + I(Weight^2), data = cars)
+m_type   <- lm(MPG.city ~ Weight + Type, data = cars)
+
+models <- list("Weight only" = m_weight,
+               "Engine size only" = m_engine,
+               "Weight + engine size" = m_both,
+               "Weight + weight squared (curved)" = m_curve,
+               "Weight + Type" = m_type)
+
+model_table <- data.frame(
+  Model = names(models),
+  R_squared = sapply(models, function(m) summary(m)$r.squared),
+  Adj_R_squared = sapply(models, function(m) summary(m)$adj.r.squared),
+  Resid_SE_mpg = sapply(models, sigma),
+  row.names = NULL
+)
+```
+
+## Findings
+
+### Question 1: Which size variable has the strongest relationship with city MPG?
+
+```{r q1}
+size_vars <- c("Weight", "Fuel.tank.capacity", "EngineSize", "Length", "Width", "Price")
+cors <- sapply(cars[, size_vars], cor, y = cars$MPG.city)
+q1_table <- data.frame(Variable = names(cors), Correlation_with_city_MPG = round(cors, 2), row.names = NULL)
+kable(q1_table[order(q1_table$Correlation_with_city_MPG), ])
+```
+
+**Weight.** Weight has the strongest link to city MPG (r = -0.84), with fuel tank size right behind it (-0.81). Engine size is also strong (-0.71), but weaker than weight. Every size variable is negative, so bigger cars get lower MPG across the board. The straight-line model with weight alone has a slope of about -0.008, which means every extra 100 pounds is linked to about 0.8 fewer city MPG, and weight alone explains about 71% of the variation in city MPG (the scatter plot of weight vs. MPG above shows this).
+
+### Question 2: Does engine size still matter once weight is taken into account?
+
+```{r q2}
+kable(round(summary(m_both)$coefficients, 4))
+kable(round(model_table[1:3, 2:4], 3) %>% mutate(Model = model_table$Model[1:3], .before = 1))
+```
+
+**No.** When both weight and engine size are in the same model, weight stays strong (p < 0.001) and engine size drops to almost zero (coefficient 0.05, p = 0.93). Adding engine size to the weight-only model leaves R-squared at 0.71 and lowers the adjusted R-squared slightly. Engine size by itself explains about 50% of the variation, but that is almost all because engine size and weight move together (r = 0.85). So in this data, the engine size effect is really a weight effect. A caution: because the two variables overlap so much, the data can't completely separate them, so this does not prove engine size has zero effect on MPG. It says engine size gives no extra information once I know the weight.
+
+### Question 3: Is the relationship between weight and MPG a straight line?
+
+```{r q3-chart}
+ggplot(cars, aes(x = Weight, y = MPG.city)) +
+  geom_point(color = main_col, alpha = 0.7, size = 2) +
+  geom_smooth(aes(linetype = "Straight line"), method = "lm", formula = y ~ x,
+              se = FALSE, color = line_col) +
+  geom_smooth(aes(linetype = "Curved line (adds weight squared)"), method = "lm",
+              formula = y ~ x + I(x^2), se = FALSE, color = "gray") +
+  labs(title = "Straight vs. Curved Fit: Weight and City MPG",
+       x = "Weight (pounds)",
+       y = "City MPG (miles per gallon)",
+       linetype = "Fit")
+```
+
+```{r q3-table}
+kable(round(model_table[c(1, 4), 2:4], 3) %>% mutate(Model = model_table$Model[c(1, 4)], .before = 1))
+```
+
+**It is slightly curved.** The curved model fits better than the straight line: R-squared goes from 0.71 to 0.79, and the typical error drops from about 3.1 to 2.6 MPG. The squared term is also clearly significant (p < 0.001). The curve is steep for light cars and flattens out for heavy cars, so losing 500 pounds is linked to a bigger MPG gain for a light car than for a heavy one. The straight line is still a reasonable summary, but it misses the very light cars.
+
+### Question 4: Does the pattern change by car Type, and which cars are outliers?
+
+```{r q4-facet, fig.height=6}
+ggplot(cars, aes(x = Weight, y = MPG.city)) +
+  geom_point(aes(color = Type), alpha = 0.8, size = 2, show.legend = FALSE) +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE, color = line_col) +
+  scale_color_manual(values = type_cols) +
+  facet_wrap(~ Type) +
+  labs(title = "Weight and City MPG Within Each Car Type",
+       x = "Weight (pounds)",
+       y = "City MPG (miles per gallon)")
+```
+
+Inside almost every Type, heavier cars still get lower MPG, so the weight pattern is not just Type in disguise. The groups are small (only 9 to 22 cars each), so I would not trust the exact slope in any one of them. When I add Type to the weight model, the fit goes up a bit (adjusted R-squared goes from about 0.71 to 0.74), so Type adds a small amount beyond weight, but weight is still doing most of the work.
+
+```{r q4-outliers}
+cars_resid <- cars %>%
+  mutate(Predicted_MPG = round(fitted(m_weight), 1),
+         Residual = round(resid(m_weight), 1))
+outliers <- cars_resid[order(-abs(cars_resid$Residual)), c("Manufacturer", "Model", "Type", "Weight", "MPG.city", "Predicted_MPG", "Residual")]
+kable(head(outliers, 6), row.names = FALSE)
+```
+
+The biggest outliers are cars that get much better MPG than their weight predicts: the Honda Civic, Geo Metro, and Suzuki Swift, which are all small, light cars (residuals of roughly 8 to 14 MPG). On the other side, cars like the Mazda RX-7 and Volkswagen Corrado get less MPG than predicted for their weight (these are sporty cars). These are also the cars the straight line struggles with, which matches the curve I saw in Question 3.
+
+```{r model-table}
+kable(round(model_table[, 2:4], 3) %>% mutate(Model = model_table$Model, .before = 1))
+```
+
+This table puts all five models side by side. The curved weight model has the best fit. Engine size alone is the weakest, and adding it to weight changes nothing.
+
+# Conclusions
+
+**What I found.** Heavier cars get lower MPG, and weight is the strongest single predictor of city MPG in this data (r = -0.84, about 71% of the variation). Engine size and car Type look important, but they mostly carry the same information as weight. Once weight is in the model, engine size adds nothing. The relationship is slightly curved, because very light cars get a lot more MPG than a straight line predicts, and the cars that break the pattern the most are small, light cars like the Honda Civic and Geo Metro.
+
+**Limitations.**
+
+- **Small and old data.** There are only 93 cars, all from 1993. Modern cars have different engines, materials, and technology, so these numbers may not match cars today.
+- **One year.** With only one model year I can't study changes over time.
+- **Association, not cause.** The data is observational, so I can show that weight and MPG move together, but not that weight causes the change.
+- **Overlapping variables.** Weight, engine size, fuel tank, length, and width are all strongly related to each other (mostly 0.7 to 0.9), so it is hard to separate their individual effects.
+- **Missing variables.** I left out things that likely affect MPG, like horsepower and drive train, and the data doesn't have things like aerodynamics or gearing.
+- **Small groups.** Most manufacturers have only 1 to 3 cars, and each Type has only 9 to 22, so brand comparisons and Type-level slopes are weak.
+- **Unknown MPG method.** The package documentation doesn't say exactly how MPG was measured.
+
+**Future work.** I would like to add the variables I left out, such as Horsepower and Drive.train from the full Cars93 data, to see whether anything matters beyond weight; test whether using gallons per mile (1 divided by MPG) instead of MPG makes the weight relationship more of a straight line, since that could explain the curve; and compare to a newer car data set to see if the weight and MPG pattern still holds. I would also like to look at which brand has the best MPG, but that needs more cars per brand.
+
+# Summary
+
+This project uses the Cars93 data from the MASS package, which has 93 car models sold in the U.S. in 1993. I kept 13 of the 27 variables: three labels (Manufacturer, Model, Type), city and highway MPG, three price variables, and the size variables (weight, engine size, length, width, fuel tank). My goal was to find out how weight and engine size affect MPG. The data was already tidy and had no missing values in my 13 variables.
+
+To answer the question I started with descriptive statistics and charts (histograms, frequency tables, box plots by car type, and scatter plots), then used correlations and simple linear regression with `lm()`. Weight has the strongest link to city MPG (r = -0.84), and weight alone explains about 71% of the variation. Engine size looks important by itself (about 50%), but once weight is in the model it adds nothing (its p-value is 0.93), because weight and engine size are so closely related (r = 0.85). The weight and MPG pattern is also slightly curved, and a curved fit works better than a straight line. This is a small, old data set, and the results show association, not cause, so I treat the findings as a pattern in 1993 cars and not a rule for all cars.
+
+# References
+
+- Lock, R. H. (1993). 1993 New Car Data. *Journal of Statistics Education, 1*(1). Original source of the Cars93 data: <https://jse.amstat.org/v1n1/datasets.lock.html>
+- Venables, W. N. & Ripley, B. D. (2002). *Modern Applied Statistics with S* (4th ed.). Springer. (`MASS` package, which contains the `Cars93` data set.)
+- Package documentation for `ggplot2`, `dplyr`, and `knitr`: <https://ggplot2.tidyverse.org>, <https://dplyr.tidyverse.org>, <https://yihui.org/knitr/>
